@@ -43,11 +43,12 @@ from .api import (
     ProxmoxTfaRequired,
 )
 from .backup import BackupJob, BackupSchedule
-from .backup_notify import available_targets
+from .backup_notify import DEFAULT_SETTINGS as DEFAULT_NOTIFY, available_targets, job_settings
 from .const import (
     BACKUP_MODES,
     CONF_KEY_FILE,
     CONF_KNOWN_HOSTS,
+    CONF_JOB_NOTIFY,
     CONF_NODE,
     CONF_NOTIFY_FAILED,
     CONF_NOTIFY_SUCCESS,
@@ -421,11 +422,34 @@ class ProxmoxOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["backup", "notifications", "ssh", "general"])
+        return self.async_show_menu(step_id="init", menu_options=["backup", "ssh", "general"])
 
     # ---------------------------------------------------------------- Backup
 
     _job: BackupJob | None = None
+
+    def _options_with_notify(
+        self, job_id: str | None, notify: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """Optionen mit geänderten Benachrichtigungs-Einstellungen eines Jobs."""
+        options = dict(self.config_entry.options)
+        per_job = dict(options.get(CONF_JOB_NOTIFY) or {})
+        legacy = {k: options[k] for k in DEFAULT_NOTIFY if k in options}
+        coordinator = self._coordinator()
+        if legacy and coordinator is not None:
+            # Einstellung aus 0.0.3 auf alle Jobs ohne eigene Einstellung übertragen
+            for other in coordinator.data.backup_jobs:
+                per_job.setdefault(other.id, {**DEFAULT_NOTIFY, **legacy})
+        if job_id:
+            if notify is None:
+                per_job.pop(job_id, None)
+            else:
+                per_job[job_id] = notify
+        options[CONF_JOB_NOTIFY] = per_job
+        # alte globale Einstellung (0.0.3) wird durch die je Job ersetzt
+        for key in DEFAULT_NOTIFY:
+            options.pop(key, None)
+        return options
 
     def _coordinator(self):
         coordinator = getattr(self.config_entry, "runtime_data", None)
@@ -501,12 +525,12 @@ class ProxmoxOptionsFlow(OptionsFlow):
             try:
                 if job is not None and user_input.get(FIELD_DELETE):
                     await coordinator.async_delete_backup_job(job)
-                    return self.async_create_entry(data=dict(self.config_entry.options))
+                    return self.async_create_entry(data=self._options_with_notify(job.id, None))
                 if not weekdays:
                     errors[FIELD_WEEKDAYS] = "no_weekday"
                 else:
                     hh, mm, *_ = (int(x) for x in user_input[FIELD_TIME].split(":"))
-                    await coordinator.async_save_backup_job(
+                    job_id = await coordinator.async_save_backup_job(
                         job=job,
                         storage=user_input[FIELD_STORAGE],
                         schedule=BackupSchedule(weekdays, time(hh, mm)),
@@ -518,16 +542,23 @@ class ProxmoxOptionsFlow(OptionsFlow):
                         },
                         enabled=user_input[FIELD_ENABLED],
                     )
-                    return self.async_create_entry(data=dict(self.config_entry.options))
+                    notify = {
+                        k: user_input.get(k, DEFAULT_NOTIFY[k]) for k in DEFAULT_NOTIFY
+                    }
+                    return self.async_create_entry(data=self._options_with_notify(job_id, notify))
             except ProxmoxError as err:
                 errors["base"] = "api_error"
                 placeholders["error"] = f"\n\n**Fehler:** {err}"
 
         # Vorbelegung: bestehender Job aus PVE oder sinnvolle Standardwerte
+        notify_defaults = job_settings(
+            dict(self.config_entry.options), job.id if job is not None else None
+        )
         if user_input is not None:
             defaults = user_input
         elif job is not None:
             defaults = {
+                **notify_defaults,
                 FIELD_STORAGE: job.storage,
                 FIELD_WEEKDAYS: job.schedule.weekdays if job.schedule else list(WEEKDAYS),
                 FIELD_TIME: job.schedule.at.strftime("%H:%M:00") if job.schedule else "02:00:00",
@@ -539,6 +570,7 @@ class ProxmoxOptionsFlow(OptionsFlow):
         else:
             preferred = next((s for s in storages if s.name != "local"), storages[0])
             defaults = {
+                **notify_defaults,
                 FIELD_STORAGE: preferred.name,
                 FIELD_WEEKDAYS: list(WEEKDAYS),
                 FIELD_TIME: "02:00:00",
@@ -603,6 +635,24 @@ class ProxmoxOptionsFlow(OptionsFlow):
         for key in RETENTION_KEYS:
             field = _retention_field(key)
             schema_dict[vol.Required(field, default=defaults.get(field, 0))] = number
+        targets = available_targets(self.hass)
+        known = {v for v, _ in targets}
+        schema_dict[
+            vol.Optional(
+                CONF_NOTIFY_TARGETS,
+                default=[t for t in defaults.get(CONF_NOTIFY_TARGETS, []) if t in known],
+            )
+        ] = SelectSelector(
+            SelectSelectorConfig(
+                options=[SelectOptionDict(value=v, label=l) for v, l in targets],
+                multiple=True,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        )
+        for key in (CONF_NOTIFY_SUCCESS, CONF_NOTIFY_WARNING, CONF_NOTIFY_FAILED):
+            schema_dict[
+                vol.Required(key, default=defaults.get(key, DEFAULT_NOTIFY[key]))
+            ] = BooleanSelector()
         if job is not None:
             schema_dict[vol.Optional(FIELD_DELETE, default=False)] = BooleanSelector()
 
@@ -632,42 +682,6 @@ class ProxmoxOptionsFlow(OptionsFlow):
             data_schema=_ssh_schema(user_input or self.config_entry.data),
             errors=errors,
             description_placeholders=placeholders,
-        )
-
-    # ------------------------------------------------------- Benachrichtigungen
-
-    async def async_step_notifications(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        options = self.config_entry.options
-        if user_input is not None:
-            return self.async_create_entry(data={**options, **user_input})
-
-        targets = available_targets(self.hass)
-        target_options = [SelectOptionDict(value=v, label=l) for v, l in targets]
-        current = [t for t in options.get(CONF_NOTIFY_TARGETS, []) if t in {v for v, _ in targets}]
-        return self.async_show_form(
-            step_id="notifications",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(CONF_NOTIFY_TARGETS, default=current): SelectSelector(
-                        SelectSelectorConfig(
-                            options=target_options,
-                            multiple=True,
-                            mode=SelectSelectorMode.DROPDOWN,
-                        )
-                    ),
-                    vol.Required(
-                        CONF_NOTIFY_SUCCESS, default=options.get(CONF_NOTIFY_SUCCESS, False)
-                    ): BooleanSelector(),
-                    vol.Required(
-                        CONF_NOTIFY_WARNING, default=options.get(CONF_NOTIFY_WARNING, True)
-                    ): BooleanSelector(),
-                    vol.Required(
-                        CONF_NOTIFY_FAILED, default=options.get(CONF_NOTIFY_FAILED, True)
-                    ): BooleanSelector(),
-                }
-            ),
         )
 
     # -------------------------------------------------------------- Allgemein

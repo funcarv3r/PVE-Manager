@@ -186,6 +186,7 @@ class ProxmoxData:
     backup_jobs: list[BackupJob] = field(default_factory=list)
     managed_job: BackupJob | None = None
     last_backup: TaskInfo | None = None
+    recent_backups: list[TaskInfo] = field(default_factory=list)
     backup_files: list[dict[str, Any]] = field(default_factory=list)
     # nur mit SSH
     upgrade_running: bool | None = None
@@ -312,7 +313,7 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
                 self._optional(
                     "tasks",
                     self.api.get(
-                        f"{n}/tasks", typefilter="vzdump", limit=1, source="all"
+                        f"{n}/tasks", typefilter="vzdump", limit=10, source="all"
                     ),
                     [],
                 ),
@@ -399,14 +400,16 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
             None,
         )
 
-        if tasks:
-            t = tasks[0]
-            data.last_backup = TaskInfo(
+        data.recent_backups = [
+            TaskInfo(
                 upid=str(t.get("upid")),
                 start=_ts(t.get("starttime")),
                 end=_ts(t.get("endtime")),
                 status=t.get("status"),
             )
+            for t in tasks or []
+        ]
+        data.last_backup = data.recent_backups[0] if data.recent_backups else None
 
         job = data.managed_job
         if job and job.storage and job.storage in data.storages:
@@ -602,8 +605,10 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
         mode: str,
         retention: dict[str, int],
         enabled: bool,
-    ) -> None:
-        """Backup-Job anlegen (job=None) oder ändern. Wirft ProxmoxError bei Fehlern.
+    ) -> str | None:
+        """Backup-Job anlegen (job=None) oder ändern, gibt die Job-ID zurück.
+
+        Wirft ProxmoxError bei Fehlern.
 
         Aufbewahrung: alle Werte 0 = Einstellung des Speichers verwenden.
         """
@@ -632,7 +637,9 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
                 params["delete"] = ",".join(delete)
             await self.api.put(f"/cluster/backup/{job.id}", **params)
             await self.async_refresh()
-            return
+            return job.id
+
+        before = {j.id for j in self.data.backup_jobs} if self.data else set()
 
         # Neuer Job
         params.update(
@@ -655,6 +662,19 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
             params["comment"] = "Angelegt über Home Assistant"
             await self.api.post("/cluster/backup", **params)
         await self.async_refresh()
+        new_ids = [j.id for j in self.data.backup_jobs if j.id not in before] if self.data else []
+        return new_ids[0] if new_ids else None
+
+    async def async_task_log_head(self, upid: str, lines: int = 20) -> list[str]:
+        """Erste Zeilen eines Task-Protokolls (zum Zuordnen eines Backups zu seinem Job)."""
+        try:
+            log = await self.api.get(
+                f"/nodes/{self.node}/tasks/{upid}/log", start=0, limit=lines
+            )
+        except ProxmoxError as err:
+            _LOGGER.debug("Task-Log %s nicht lesbar: %s", upid, err)
+            return []
+        return [str(entry.get("t") or "") for entry in log or []]
 
     async def async_delete_backup_job(self, job: BackupJob) -> None:
         await self.api.delete(f"/cluster/backup/{job.id}")

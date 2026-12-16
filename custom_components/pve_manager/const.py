@@ -18,6 +18,7 @@ CONF_KNOWN_HOSTS = "known_hosts"
 
 # Optionen
 CONF_SCAN_INTERVAL = "scan_interval"
+CONF_JOB_NOTIFY = "job_notify"
 CONF_NOTIFY_TARGETS = "notify_targets"
 CONF_NOTIFY_SUCCESS = "notify_success"
 CONF_NOTIFY_WARNING = "notify_warning"

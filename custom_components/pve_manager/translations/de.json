@@ -82,7 +82,6 @@
         "title": "PVE Manager",
         "menu_options": {
           "backup": "Backup-Jobs bearbeiten",
-          "notifications": "Benachrichtigungen",
           "ssh": "Update-Installation (SSH)",
           "general": "Allgemein"
         }
@@ -109,6 +108,10 @@
           "keep_weekly": "Wochen (je 1 Backup pro Woche)",
           "keep_monthly": "Monate (je 1 Backup pro Monat)",
           "keep_yearly": "Jahre (je 1 Backup pro Jahr)",
+          "notify_targets": "Benachrichtigung an (leer = keine)",
+          "notify_success": "Benachrichtigen bei erfolgreichem Backup",
+          "notify_warning": "Benachrichtigen bei Backup mit Warnungen",
+          "notify_failed": "Benachrichtigen bei fehlgeschlagenem Backup",
           "delete_job": "Diesen Backup-Job löschen"
         }
       },
@@ -121,16 +124,6 @@
           "key_file": "Privater SSH-Schlüssel (Pfad)",
           "known_hosts": "known_hosts-Datei (optional)",
           "password": "root-Passwort (einmalig, richtet den Schlüssel automatisch ein)"
-        }
-      },
-      "notifications": {
-        "title": "Benachrichtigungen zu Backups",
-        "description": "Nach jedem Backup auf diesem Node wird eine Nachricht an die gewählten Empfänger geschickt – je nach Ergebnis.",
-        "data": {
-          "notify_targets": "Empfänger",
-          "notify_success": "Bei erfolgreichem Backup",
-          "notify_warning": "Bei Backup mit Warnungen",
-          "notify_failed": "Bei fehlgeschlagenem Backup"
         }
       },
       "general": {
