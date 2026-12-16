@@ -8,6 +8,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import ProxmoxApi
 from .const import CONF_NODE, CONF_SSH_ENABLED, CONF_TOKEN_ID, CONF_TOKEN_SECRET
+from .backup_notify import BackupNotifier
 from .coordinator import ProxmoxConfigEntry, ProxmoxCoordinator
 from .ssh import PveSshClient
 
@@ -38,6 +39,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ProxmoxConfigEntry) -> b
         else None
     )
     coordinator = ProxmoxCoordinator(hass, entry, api, entry.data[CONF_NODE], ssh)
+    coordinator.notifier = BackupNotifier(hass, coordinator)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 

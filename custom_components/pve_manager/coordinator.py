@@ -22,6 +22,7 @@ from .api import (
     ProxmoxError,
     ProxmoxPermissionError,
 )
+from .backup_notify import BackupNotifier
 from .backup import BackupJob, BackupSchedule, format_retention
 from .disks import DiskInfo, apply_smart, map_storages, parse_disk_list
 from .const import (
@@ -267,6 +268,7 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
         self.node = node
         self.ssh = ssh
         self._warned: set[str] = set()
+        self.notifier: BackupNotifier | None = None
         self._disk_cache: tuple[dict[str, DiskInfo], dict[str, list[str]]] | None = None
         self._disk_fetched: datetime | None = None
 
@@ -419,6 +421,9 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
 
         if self.ssh is not None:
             await self._async_update_ssh(data)
+
+        if self.notifier is not None:
+            await self.notifier.async_check(data)
 
         busy = data.backup_running or bool(data.upgrade_running)
         self.update_interval = (

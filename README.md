@@ -50,6 +50,10 @@ gibt es bei VMs nur die Disk-Größe.
 - Sensoren: Zeitplan, nächstes Backup, letztes Backup, Ergebnis, Anzahl Backups auf dem Speicher
 - Schalter „Backup aktiv“, Knopf „Backup jetzt starten“
 - Alle Backup-Jobs stehen zusätzlich im Sensor „Backup-Jobs“.
+- *Konfigurieren → Benachrichtigungen*: Empfänger auswählen (alle Notify-Dienste und
+  Notify-Entitäten, z. B. Companion App, Pushover, Telegram) und festlegen, ob bei
+  erfolgreichem, mit Warnungen beendetem und/oder fehlgeschlagenem Backup eine Nachricht
+  kommt. Die Nachricht enthält Startzeit, Dauer, Speicher und freien Platz.
 
 ## Installation über HACS
 

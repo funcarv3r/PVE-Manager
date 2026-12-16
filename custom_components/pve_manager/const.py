@@ -18,6 +18,10 @@ CONF_KNOWN_HOSTS = "known_hosts"
 
 # Optionen
 CONF_SCAN_INTERVAL = "scan_interval"
+CONF_NOTIFY_TARGETS = "notify_targets"
+CONF_NOTIFY_SUCCESS = "notify_success"
+CONF_NOTIFY_WARNING = "notify_warning"
+CONF_NOTIFY_FAILED = "notify_failed"
 
 DEFAULT_PORT = 8006
 DEFAULT_SSH_PORT = 22

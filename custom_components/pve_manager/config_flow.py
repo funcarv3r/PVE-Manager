@@ -43,11 +43,16 @@ from .api import (
     ProxmoxTfaRequired,
 )
 from .backup import BackupJob, BackupSchedule
+from .backup_notify import available_targets
 from .const import (
     BACKUP_MODES,
     CONF_KEY_FILE,
     CONF_KNOWN_HOSTS,
     CONF_NODE,
+    CONF_NOTIFY_FAILED,
+    CONF_NOTIFY_SUCCESS,
+    CONF_NOTIFY_TARGETS,
+    CONF_NOTIFY_WARNING,
     CONF_SCAN_INTERVAL,
     CONF_SSH_ENABLED,
     CONF_SSH_USERNAME,
@@ -416,7 +421,7 @@ class ProxmoxOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["backup", "ssh", "general"])
+        return self.async_show_menu(step_id="init", menu_options=["backup", "notifications", "ssh", "general"])
 
     # ---------------------------------------------------------------- Backup
 
@@ -627,6 +632,42 @@ class ProxmoxOptionsFlow(OptionsFlow):
             data_schema=_ssh_schema(user_input or self.config_entry.data),
             errors=errors,
             description_placeholders=placeholders,
+        )
+
+    # ------------------------------------------------------- Benachrichtigungen
+
+    async def async_step_notifications(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        options = self.config_entry.options
+        if user_input is not None:
+            return self.async_create_entry(data={**options, **user_input})
+
+        targets = available_targets(self.hass)
+        target_options = [SelectOptionDict(value=v, label=l) for v, l in targets]
+        current = [t for t in options.get(CONF_NOTIFY_TARGETS, []) if t in {v for v, _ in targets}]
+        return self.async_show_form(
+            step_id="notifications",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_NOTIFY_TARGETS, default=current): SelectSelector(
+                        SelectSelectorConfig(
+                            options=target_options,
+                            multiple=True,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_NOTIFY_SUCCESS, default=options.get(CONF_NOTIFY_SUCCESS, False)
+                    ): BooleanSelector(),
+                    vol.Required(
+                        CONF_NOTIFY_WARNING, default=options.get(CONF_NOTIFY_WARNING, True)
+                    ): BooleanSelector(),
+                    vol.Required(
+                        CONF_NOTIFY_FAILED, default=options.get(CONF_NOTIFY_FAILED, True)
+                    ): BooleanSelector(),
+                }
+            ),
         )
 
     # -------------------------------------------------------------- Allgemein

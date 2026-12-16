@@ -82,6 +82,7 @@
         "title": "PVE Manager",
         "menu_options": {
           "backup": "Backup-Jobs bearbeiten",
+          "notifications": "Benachrichtigungen",
           "ssh": "Update-Installation (SSH)",
           "general": "Allgemein"
         }
@@ -120,6 +121,16 @@
           "key_file": "Privater SSH-Schlüssel (Pfad)",
           "known_hosts": "known_hosts-Datei (optional)",
           "password": "root-Passwort (einmalig, richtet den Schlüssel automatisch ein)"
+        }
+      },
+      "notifications": {
+        "title": "Benachrichtigungen zu Backups",
+        "description": "Nach jedem Backup auf diesem Node wird eine Nachricht an die gewählten Empfänger geschickt – je nach Ergebnis.",
+        "data": {
+          "notify_targets": "Empfänger",
+          "notify_success": "Bei erfolgreichem Backup",
+          "notify_warning": "Bei Backup mit Warnungen",
+          "notify_failed": "Bei fehlgeschlagenem Backup"
         }
       },
       "general": {
