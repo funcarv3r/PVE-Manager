@@ -688,8 +688,8 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
         new_ids = [j.id for j in self.data.backup_jobs if j.id not in before] if self.data else []
         return new_ids[0] if new_ids else None
 
-    async def async_task_log_head(self, upid: str, lines: int = 20) -> list[str]:
-        """Erste Zeilen eines Task-Protokolls (zum Zuordnen eines Backups zu seinem Job)."""
+    async def async_task_log_head(self, upid: str, lines: int = 5000) -> list[str]:
+        """Zeilen eines Task-Protokolls (Job-Zuordnung und Fehlergrund)."""
         try:
             log = await self.api.get(
                 f"/nodes/{self.node}/tasks/{upid}/log", start=0, limit=lines

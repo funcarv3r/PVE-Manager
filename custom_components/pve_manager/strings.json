@@ -95,7 +95,7 @@
       },
       "backup_edit": {
         "title": "Edit backup job",
-        "description": "{job}: leave guests empty to back up all VMs and containers. Retention: 0 = rule not used; all 0 uses the storage's setting.{note}{error}",
+        "description": "{job}. Leave guests empty to back up all VMs and containers.{note}{error}",
         "data": {
           "enabled": "Backup enabled",
           "storage": "Storage",
@@ -103,16 +103,28 @@
           "time": "Time",
           "guests": "VMs / containers (empty = all)",
           "mode": "Mode",
-          "keep_last": "Keep last n backups",
-          "keep_daily": "Daily backups to keep",
-          "keep_weekly": "Weekly backups to keep",
-          "keep_monthly": "Monthly backups to keep",
-          "keep_yearly": "Yearly backups to keep",
-          "notify_targets": "Notify (empty = none)",
-          "notify_success": "Notify on successful backup",
-          "notify_warning": "Notify on backup with warnings",
-          "notify_failed": "Notify on failed backup",
           "delete_job": "Delete this backup job"
+        },
+        "sections": {
+          "retention": {
+            "name": "Retention",
+            "description": "How many backups are kept. 0 = rule not used; all 0 = storage setting.",
+            "data": {
+              "keep_last": "Last … backups",
+              "keep_daily": "Days (1 backup per day)",
+              "keep_weekly": "Weeks (1 backup per week)",
+              "keep_monthly": "Months (1 backup per month)",
+              "keep_yearly": "Years (1 backup per year)"
+            }
+          },
+          "notification": {
+            "name": "Notification",
+            "description": "Who gets a message after the backup and for which result. No recipient = no message.",
+            "data": {
+              "notify_targets": "Recipients",
+              "notify_on": "Notify on"
+            }
+          }
         }
       },
       "ssh": {
@@ -157,6 +169,13 @@
         "fri": "Friday",
         "sat": "Saturday",
         "sun": "Sunday"
+      }
+    },
+    "notify_on": {
+      "options": {
+        "success": "Successful",
+        "warning": "Warning",
+        "failed": "Failed"
       }
     },
     "backup_mode": {
@@ -301,9 +320,6 @@
       },
       "refresh_updates": {
         "name": "Refresh package lists"
-      },
-      "backup_now": {
-        "name": "Start backup now"
       },
       "backup_now_job": {
         "name": "Backup now: {job}"

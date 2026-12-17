@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import logging
+import re
 import shlex
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +23,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_JOB_NOTIFY,
     CONF_NOTIFY_FAILED,
+    CONF_NOTIFY_ON,
     CONF_NOTIFY_SUCCESS,
     CONF_NOTIFY_TARGETS,
     CONF_NOTIFY_WARNING,
@@ -40,12 +42,40 @@ ENTITY_PREFIX = "entity:"
 MAX_AGE = timedelta(hours=12)
 KEEP_UPIDS = 50
 
+NOTIFY_RESULTS = ["success", "warning", "failed"]
 DEFAULT_SETTINGS = {
     CONF_NOTIFY_TARGETS: [],
-    CONF_NOTIFY_SUCCESS: False,
-    CONF_NOTIFY_WARNING: True,
-    CONF_NOTIFY_FAILED: True,
+    CONF_NOTIFY_ON: ["warning", "failed"],
 }
+# Frühere Einzelschalter (0.0.3/0.0.4) -> Ergebnis
+_LEGACY_FLAGS = {
+    CONF_NOTIFY_SUCCESS: "success",
+    CONF_NOTIFY_WARNING: "warning",
+    CONF_NOTIFY_FAILED: "failed",
+}
+
+
+def _normalize(raw: dict[str, Any]) -> dict[str, Any]:
+    result = {
+        CONF_NOTIFY_TARGETS: list(raw.get(CONF_NOTIFY_TARGETS) or []),
+        CONF_NOTIFY_ON: list(DEFAULT_SETTINGS[CONF_NOTIFY_ON]),
+    }
+    if CONF_NOTIFY_ON in raw:
+        result[CONF_NOTIFY_ON] = [r for r in raw[CONF_NOTIFY_ON] if r in NOTIFY_RESULTS]
+    elif any(k in raw for k in _LEGACY_FLAGS):
+        defaults = {"success": False, "warning": True, "failed": True}
+        result[CONF_NOTIFY_ON] = [
+            res for key, res in _LEGACY_FLAGS.items() if raw.get(key, defaults[res])
+        ]
+    return result
+
+
+def _pretty_service(service: str) -> str:
+    if service == "persistent_notification":
+        return "Home Assistant (Benachrichtigung in der Oberfläche)"
+    if service.startswith("mobile_app_"):
+        return f"Handy-App: {service[11:].replace('_', ' ').title()}"
+    return service.replace("_", " ").title()
 
 
 def available_targets(hass: HomeAssistant) -> list[tuple[str, str]]:
@@ -54,10 +84,10 @@ def available_targets(hass: HomeAssistant) -> list[tuple[str, str]]:
     for service in sorted(hass.services.async_services_for_domain("notify")):
         if service in ("send_message", "notify"):
             continue
-        targets.append((f"{SERVICE_PREFIX}{service}", f"notify.{service}"))
+        targets.append((f"{SERVICE_PREFIX}{service}", _pretty_service(service)))
     for state in sorted(hass.states.async_all("notify"), key=lambda s: s.entity_id):
         name = state.attributes.get("friendly_name") or state.entity_id
-        targets.append((f"{ENTITY_PREFIX}{state.entity_id}", f"{name} ({state.entity_id})"))
+        targets.append((f"{ENTITY_PREFIX}{state.entity_id}", str(name)))
     return targets
 
 
@@ -65,9 +95,9 @@ def job_settings(options: dict[str, Any], job_id: str | None) -> dict[str, Any]:
     """Einstellungen eines Jobs. Ohne eigene Einstellung gilt die alte globale (0.0.3)."""
     per_job = (options.get(CONF_JOB_NOTIFY) or {}).get(job_id or "")
     if per_job is not None:
-        return {**DEFAULT_SETTINGS, **per_job}
-    legacy = {k: options[k] for k in DEFAULT_SETTINGS if k in options}
-    return {**DEFAULT_SETTINGS, **legacy}
+        return _normalize(per_job)
+    legacy = {k: options[k] for k in (CONF_NOTIFY_TARGETS, *_LEGACY_FLAGS) if k in options}
+    return _normalize(legacy)
 
 
 def parse_vzdump_line(lines: list[str]) -> dict[str, Any] | None:
@@ -102,6 +132,44 @@ def parse_vzdump_line(lines: list[str]) -> dict[str, Any] | None:
             i += 1
         return result
     return None
+
+
+_PERL_SUFFIX = re.compile(r"\s+at /usr/share/perl5/\S+ line \d+\.?$")
+_VM_RE = re.compile(r"\b(VM|CT) (\d+)\b")
+MAX_REASONS = 5
+MAX_REASON_LEN = 220
+
+
+def extract_reasons(lines: list[str], guests: dict[int, str], warnings: bool = False) -> list[str]:
+    """Fehlergründe (bzw. Warnungen) aus dem vzdump-Protokoll.
+
+    Beispiel: 'ERROR: Backup of VM 100 failed - storage 'nas' is not online'
+           -> 'Backup of VM 100 (homeassistant) failed - storage 'nas' is not online'
+    """
+    prefixes = ("WARN:", "WARNING:") if warnings else ("ERROR:", "TASK ERROR:")
+    reasons: list[str] = []
+    for raw in lines:
+        line = raw.strip()
+        prefix = next((p for p in prefixes if line.startswith(p)), None)
+        if prefix is None:
+            continue
+        text = _PERL_SUFFIX.sub("", line[len(prefix):].strip())
+        if text in ("job errors", ""):
+            continue  # Sammelmeldung ohne Inhalt
+
+        def _name(m: re.Match[str]) -> str:
+            name = guests.get(int(m[2]))
+            return f"{m[1]} {m[2]} ({name})" if name else m[0]
+
+        text = _VM_RE.sub(_name, text, count=1)
+        if len(text) > MAX_REASON_LEN:
+            text = text[: MAX_REASON_LEN - 1] + "…"
+        if text not in reasons:
+            reasons.append(text)
+    if len(reasons) > MAX_REASONS:
+        rest = len(reasons) - MAX_REASONS
+        reasons = reasons[:MAX_REASONS] + [f"… und {rest} weitere"]
+    return reasons
 
 
 def match_job(info: dict[str, Any] | None, data: ProxmoxData) -> BackupJob | None:
@@ -174,20 +242,24 @@ class BackupNotifier:
         lines = await self.coordinator.async_task_log_head(task.upid)
         job = match_job(parse_vzdump_line(lines), data)
         settings = job_settings(dict(self.coordinator.config_entry.options), job.id if job else None)
-        wanted = {
-            "success": settings[CONF_NOTIFY_SUCCESS],
-            "warning": settings[CONF_NOTIFY_WARNING],
-            "failed": settings[CONF_NOTIFY_FAILED],
-        }
         targets = settings[CONF_NOTIFY_TARGETS] or []
-        if not targets or not wanted.get(task.result):
+        if not targets or task.result not in settings[CONF_NOTIFY_ON]:
             return
-        title, message = self._compose(data, task, job)
+        reasons: list[str] = []
+        if task.result == "failed":
+            reasons = extract_reasons(lines, data.guests)
+        elif task.result == "warning":
+            reasons = extract_reasons(lines, data.guests, warnings=True)
+        title, message = self._compose(data, task, job, reasons)
         for target in targets:
             await self._send(target, title, message)
 
     def _compose(
-        self, data: ProxmoxData, task: TaskInfo, job: BackupJob | None
+        self,
+        data: ProxmoxData,
+        task: TaskInfo,
+        job: BackupJob | None,
+        reasons: list[str] | None = None,
     ) -> tuple[str, str]:
         node = self.coordinator.node
         text = {
@@ -210,8 +282,13 @@ class BackupNotifier:
             info = data.storages.get(job.storage)
             if info and info.avail is not None:
                 lines.append(f"Frei: {info.avail / 1024**3:.0f} GiB")
-        if task.result != "success" and task.status:
-            lines.append(f"Status: {task.status}")
+        if task.result != "success":
+            label = "Grund" if task.result == "failed" else "Warnung"
+            if reasons:
+                lines.append(f"{label}:")
+                lines.extend(f"• {r}" for r in reasons)
+            elif task.status:
+                lines.append(f"{label}: {task.status}")
         return f"Proxmox {node}: Backup {text}", "\n".join(lines)
 
     async def _send(self, target: str, title: str, message: str) -> None:

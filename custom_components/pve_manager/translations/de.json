@@ -95,7 +95,7 @@
       },
       "backup_edit": {
         "title": "Backup-Job bearbeiten",
-        "description": "{job}: Gäste leer lassen = alle VMs und Container sichern. Aufbewahrung: 0 = Regel nicht verwenden; sind alle 0, gilt die Einstellung des Speichers.{note}{error}",
+        "description": "{job}. Gäste leer lassen = alle VMs und Container sichern.{note}{error}",
         "data": {
           "enabled": "Backup aktiv",
           "storage": "Speicher",
@@ -103,16 +103,28 @@
           "time": "Uhrzeit",
           "guests": "VMs / Container (leer = alle)",
           "mode": "Modus",
-          "keep_last": "Letzte n Backups behalten",
-          "keep_daily": "Tage (je 1 Backup pro Tag)",
-          "keep_weekly": "Wochen (je 1 Backup pro Woche)",
-          "keep_monthly": "Monate (je 1 Backup pro Monat)",
-          "keep_yearly": "Jahre (je 1 Backup pro Jahr)",
-          "notify_targets": "Benachrichtigung an (leer = keine)",
-          "notify_success": "Benachrichtigen bei erfolgreichem Backup",
-          "notify_warning": "Benachrichtigen bei Backup mit Warnungen",
-          "notify_failed": "Benachrichtigen bei fehlgeschlagenem Backup",
           "delete_job": "Diesen Backup-Job löschen"
+        },
+        "sections": {
+          "retention": {
+            "name": "Aufbewahrung",
+            "description": "Wie viele Backups behalten werden. 0 = Regel nicht verwenden; alle 0 = Einstellung des Speichers.",
+            "data": {
+              "keep_last": "Die letzten … Backups",
+              "keep_daily": "Tage (1 Backup pro Tag)",
+              "keep_weekly": "Wochen (1 Backup pro Woche)",
+              "keep_monthly": "Monate (1 Backup pro Monat)",
+              "keep_yearly": "Jahre (1 Backup pro Jahr)"
+            }
+          },
+          "notification": {
+            "name": "Benachrichtigung",
+            "description": "Wer nach dem Backup eine Nachricht bekommt und bei welchem Ergebnis. Kein Empfänger gewählt = keine Nachricht.",
+            "data": {
+              "notify_targets": "Empfänger",
+              "notify_on": "Benachrichtigen bei"
+            }
+          }
         }
       },
       "ssh": {
@@ -157,6 +169,13 @@
         "fri": "Freitag",
         "sat": "Samstag",
         "sun": "Sonntag"
+      }
+    },
+    "notify_on": {
+      "options": {
+        "success": "Erfolgreich",
+        "warning": "Warnung",
+        "failed": "Fehler"
       }
     },
     "backup_mode": {
@@ -301,9 +320,6 @@
       },
       "refresh_updates": {
         "name": "Paketlisten aktualisieren"
-      },
-      "backup_now": {
-        "name": "Backup jetzt starten"
       },
       "backup_now_job": {
         "name": "Backup jetzt: {job}"

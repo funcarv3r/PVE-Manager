@@ -17,6 +17,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_VERIFY_SSL
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -43,7 +44,12 @@ from .api import (
     ProxmoxTfaRequired,
 )
 from .backup import BackupJob, BackupSchedule
-from .backup_notify import DEFAULT_SETTINGS as DEFAULT_NOTIFY, available_targets, job_settings
+from .backup_notify import (
+    DEFAULT_SETTINGS as DEFAULT_NOTIFY,
+    NOTIFY_RESULTS,
+    available_targets,
+    job_settings,
+)
 from .const import (
     BACKUP_MODES,
     CONF_KEY_FILE,
@@ -51,6 +57,7 @@ from .const import (
     CONF_JOB_NOTIFY,
     CONF_NODE,
     CONF_NOTIFY_FAILED,
+    CONF_NOTIFY_ON,
     CONF_NOTIFY_SUCCESS,
     CONF_NOTIFY_TARGETS,
     CONF_NOTIFY_WARNING,
@@ -408,6 +415,8 @@ FIELD_GUESTS = "guests"
 FIELD_MODE = "mode"
 FIELD_ENABLED = "enabled"
 FIELD_JOB = "job"
+SECTION_RETENTION = "retention"
+SECTION_NOTIFY = "notification"
 FIELD_DELETE = "delete_job"
 NEW_JOB = "__new__"
 
@@ -434,12 +443,12 @@ class ProxmoxOptionsFlow(OptionsFlow):
         """Optionen mit geänderten Benachrichtigungs-Einstellungen eines Jobs."""
         options = dict(self.config_entry.options)
         per_job = dict(options.get(CONF_JOB_NOTIFY) or {})
-        legacy = {k: options[k] for k in DEFAULT_NOTIFY if k in options}
+        legacy_keys = (CONF_NOTIFY_TARGETS, CONF_NOTIFY_SUCCESS, CONF_NOTIFY_WARNING, CONF_NOTIFY_FAILED)
         coordinator = self._coordinator()
-        if legacy and coordinator is not None:
+        if any(k in options for k in legacy_keys) and coordinator is not None:
             # Einstellung aus 0.0.3 auf alle Jobs ohne eigene Einstellung übertragen
             for other in coordinator.data.backup_jobs:
-                per_job.setdefault(other.id, {**DEFAULT_NOTIFY, **legacy})
+                per_job.setdefault(other.id, job_settings(options, None))
         if job_id:
             if notify is None:
                 per_job.pop(job_id, None)
@@ -447,7 +456,7 @@ class ProxmoxOptionsFlow(OptionsFlow):
                 per_job[job_id] = notify
         options[CONF_JOB_NOTIFY] = per_job
         # alte globale Einstellung (0.0.3) wird durch die je Job ersetzt
-        for key in DEFAULT_NOTIFY:
+        for key in legacy_keys:
             options.pop(key, None)
         return options
 
@@ -521,6 +530,12 @@ class ProxmoxOptionsFlow(OptionsFlow):
                 )
 
         if user_input is not None:
+            # Abschnitte (Aufbewahrung, Benachrichtigung) zu einer Ebene zusammenführen
+            user_input = {
+                **{k: v for k, v in user_input.items() if not isinstance(v, dict)},
+                **user_input.get(SECTION_RETENTION, {}),
+                **user_input.get(SECTION_NOTIFY, {}),
+            }
             weekdays = user_input.get(FIELD_WEEKDAYS) or []
             try:
                 if job is not None and user_input.get(FIELD_DELETE):
@@ -543,7 +558,8 @@ class ProxmoxOptionsFlow(OptionsFlow):
                         enabled=user_input[FIELD_ENABLED],
                     )
                     notify = {
-                        k: user_input.get(k, DEFAULT_NOTIFY[k]) for k in DEFAULT_NOTIFY
+                        CONF_NOTIFY_TARGETS: user_input.get(CONF_NOTIFY_TARGETS) or [],
+                        CONF_NOTIFY_ON: user_input.get(CONF_NOTIFY_ON) or [],
                     }
                     return self.async_create_entry(data=self._options_with_notify(job_id, notify))
             except ProxmoxError as err:
@@ -632,27 +648,48 @@ class ProxmoxOptionsFlow(OptionsFlow):
                 )
             ),
         }
-        for key in RETENTION_KEYS:
-            field = _retention_field(key)
-            schema_dict[vol.Required(field, default=defaults.get(field, 0))] = number
+        retention_schema = vol.Schema(
+            {
+                vol.Required(
+                    _retention_field(key), default=defaults.get(_retention_field(key), 0)
+                ): number
+                for key in RETENTION_KEYS
+            }
+        )
+        schema_dict[vol.Required(SECTION_RETENTION)] = section(
+            retention_schema, {"collapsed": False}
+        )
+
         targets = available_targets(self.hass)
         known = {v for v, _ in targets}
-        schema_dict[
-            vol.Optional(
-                CONF_NOTIFY_TARGETS,
-                default=[t for t in defaults.get(CONF_NOTIFY_TARGETS, []) if t in known],
-            )
-        ] = SelectSelector(
-            SelectSelectorConfig(
-                options=[SelectOptionDict(value=v, label=l) for v, l in targets],
-                multiple=True,
-                mode=SelectSelectorMode.DROPDOWN,
-            )
+        notify_schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_NOTIFY_TARGETS,
+                    default=[t for t in defaults.get(CONF_NOTIFY_TARGETS, []) if t in known],
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[SelectOptionDict(value=v, label=l) for v, l in targets],
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
+                    )
+                ),
+                vol.Optional(
+                    CONF_NOTIFY_ON,
+                    default=defaults.get(CONF_NOTIFY_ON, DEFAULT_NOTIFY[CONF_NOTIFY_ON]),
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=NOTIFY_RESULTS,
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
+                        translation_key="notify_on",
+                    )
+                ),
+            }
         )
-        for key in (CONF_NOTIFY_SUCCESS, CONF_NOTIFY_WARNING, CONF_NOTIFY_FAILED):
-            schema_dict[
-                vol.Required(key, default=defaults.get(key, DEFAULT_NOTIFY[key]))
-            ] = BooleanSelector()
+        schema_dict[vol.Required(SECTION_NOTIFY)] = section(
+            notify_schema, {"collapsed": False}
+        )
         if job is not None:
             schema_dict[vol.Optional(FIELD_DELETE, default=False)] = BooleanSelector()
 

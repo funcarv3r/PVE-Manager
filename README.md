@@ -54,7 +54,7 @@ gibt es bei VMs nur die Disk-Größe.
   Notify-Dienste und Notify-Entitäten, z. B. Companion App, Pushover, Telegram) und
   festlegen, ob bei erfolgreichem, mit Warnungen beendetem und/oder fehlgeschlagenem
   Backup eine Nachricht kommt. Die Nachricht nennt Job, Startzeit, Dauer, Speicher und
-  freien Platz. Zugeordnet wird ein Backup seinem Job über Speicher und Gäste aus dem
+  freien Platz, bei Fehlern und Warnungen zusätzlich den Grund aus dem Backup-Protokoll. Zugeordnet wird ein Backup seinem Job über Speicher und Gäste aus dem
   Backup-Protokoll.
 
 ## Installation über HACS

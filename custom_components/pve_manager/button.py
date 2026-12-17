@@ -20,7 +20,6 @@ async def async_setup_entry(
     entities: list[ButtonEntity] = [
         RebootButton(coordinator, "reboot"),
         RefreshUpdatesButton(coordinator, "refresh_updates"),
-        BackupNowButton(coordinator, "backup_now"),
     ]
     if coordinator.ssh_enabled:
         entities.append(InstallUpdatesButton(coordinator, "install_updates"))
@@ -64,13 +63,6 @@ class RefreshUpdatesButton(ProxmoxEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self.coordinator.async_refresh_updates()
-
-
-class BackupNowButton(ProxmoxEntity, ButtonEntity):
-    _attr_icon = "mdi:content-save-move"
-
-    async def async_press(self) -> None:
-        await self.coordinator.async_backup_now()
 
 
 class JobBackupNowButton(ProxmoxEntity, ButtonEntity):
