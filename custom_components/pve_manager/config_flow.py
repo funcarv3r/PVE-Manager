@@ -20,6 +20,8 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    ActionSelector,
+    ActionSelectorConfig,
     BooleanSelector,
     NumberSelector,
     NumberSelectorConfig,
@@ -47,7 +49,6 @@ from .backup import BackupJob, BackupSchedule
 from .backup_notify import (
     DEFAULT_SETTINGS as DEFAULT_NOTIFY,
     NOTIFY_RESULTS,
-    available_targets,
     job_settings,
 )
 from .const import (
@@ -55,6 +56,7 @@ from .const import (
     CONF_KEY_FILE,
     CONF_KNOWN_HOSTS,
     CONF_JOB_NOTIFY,
+    CONF_NOTIFY_ACTIONS,
     CONF_NODE,
     CONF_NOTIFY_FAILED,
     CONF_NOTIFY_ON,
@@ -558,7 +560,7 @@ class ProxmoxOptionsFlow(OptionsFlow):
                         enabled=user_input[FIELD_ENABLED],
                     )
                     notify = {
-                        CONF_NOTIFY_TARGETS: user_input.get(CONF_NOTIFY_TARGETS) or [],
+                        CONF_NOTIFY_ACTIONS: user_input.get(CONF_NOTIFY_ACTIONS) or [],
                         CONF_NOTIFY_ON: user_input.get(CONF_NOTIFY_ON) or [],
                     }
                     return self.async_create_entry(data=self._options_with_notify(job_id, notify))
@@ -660,20 +662,12 @@ class ProxmoxOptionsFlow(OptionsFlow):
             retention_schema, {"collapsed": False}
         )
 
-        targets = available_targets(self.hass)
-        known = {v for v, _ in targets}
         notify_schema = vol.Schema(
             {
                 vol.Optional(
-                    CONF_NOTIFY_TARGETS,
-                    default=[t for t in defaults.get(CONF_NOTIFY_TARGETS, []) if t in known],
-                ): SelectSelector(
-                    SelectSelectorConfig(
-                        options=[SelectOptionDict(value=v, label=l) for v, l in targets],
-                        multiple=True,
-                        mode=SelectSelectorMode.LIST,
-                    )
-                ),
+                    CONF_NOTIFY_ACTIONS,
+                    default=defaults.get(CONF_NOTIFY_ACTIONS, []),
+                ): ActionSelector(ActionSelectorConfig()),
                 vol.Optional(
                     CONF_NOTIFY_ON,
                     default=defaults.get(CONF_NOTIFY_ON, DEFAULT_NOTIFY[CONF_NOTIFY_ON]),

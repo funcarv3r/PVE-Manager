@@ -103,7 +103,9 @@ class TaskInfo:
 
     @property
     def running(self) -> bool:
-        return self.end is None and not self.status
+        # Laufende Tasks haben kein Ende; je nach PVE-Version fehlt der Status
+        # oder er lautet „running“
+        return self.end is None or str(self.status or "").lower() == "running"
 
     @property
     def result(self) -> str:

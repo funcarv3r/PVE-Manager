@@ -119,9 +119,9 @@
           },
           "notification": {
             "name": "Notification",
-            "description": "Who gets a message after the backup and for which result. No recipient = no message.",
+            "description": "Use 'Add action' to pick one or more notification services, e.g. the mobile app or Pushover. Title and text are filled in by the integration; the message field can stay empty. No action = no message.",
             "data": {
-              "notify_targets": "Recipients",
+              "notify_actions": "Notify via",
               "notify_on": "Notify on"
             }
           }

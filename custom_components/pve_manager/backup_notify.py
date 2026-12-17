@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_JOB_NOTIFY,
+    CONF_NOTIFY_ACTIONS,
     CONF_NOTIFY_FAILED,
     CONF_NOTIFY_ON,
     CONF_NOTIFY_SUCCESS,
@@ -44,7 +45,7 @@ KEEP_UPIDS = 50
 
 NOTIFY_RESULTS = ["success", "warning", "failed"]
 DEFAULT_SETTINGS = {
-    CONF_NOTIFY_TARGETS: [],
+    CONF_NOTIFY_ACTIONS: [],
     CONF_NOTIFY_ON: ["warning", "failed"],
 }
 # Frühere Einzelschalter (0.0.3/0.0.4) -> Ergebnis
@@ -55,9 +56,23 @@ _LEGACY_FLAGS = {
 }
 
 
+def target_to_action(target: str) -> dict[str, Any]:
+    """Empfänger im alten Format (0.0.3–0.0.7) als Aktion."""
+    if target.startswith(ENTITY_PREFIX):
+        return {
+            "action": "notify.send_message",
+            "target": {"entity_id": target[len(ENTITY_PREFIX):]},
+            "data": {},
+        }
+    return {"action": f"notify.{target.removeprefix(SERVICE_PREFIX)}", "data": {}}
+
+
 def _normalize(raw: dict[str, Any]) -> dict[str, Any]:
+    actions = raw.get(CONF_NOTIFY_ACTIONS)
+    if actions is None:
+        actions = [target_to_action(t) for t in raw.get(CONF_NOTIFY_TARGETS) or []]
     result = {
-        CONF_NOTIFY_TARGETS: list(raw.get(CONF_NOTIFY_TARGETS) or []),
+        CONF_NOTIFY_ACTIONS: list(actions or []),
         CONF_NOTIFY_ON: list(DEFAULT_SETTINGS[CONF_NOTIFY_ON]),
     }
     if CONF_NOTIFY_ON in raw:
@@ -242,8 +257,8 @@ class BackupNotifier:
         lines = await self.coordinator.async_task_log_head(task.upid)
         job = match_job(parse_vzdump_line(lines), data)
         settings = job_settings(dict(self.coordinator.config_entry.options), job.id if job else None)
-        targets = settings[CONF_NOTIFY_TARGETS] or []
-        if not targets or task.result not in settings[CONF_NOTIFY_ON]:
+        actions = settings[CONF_NOTIFY_ACTIONS] or []
+        if not actions or task.result not in settings[CONF_NOTIFY_ON]:
             return
         reasons: list[str] = []
         if task.result == "failed":
@@ -251,8 +266,8 @@ class BackupNotifier:
         elif task.result == "warning":
             reasons = extract_reasons(lines, data.guests, warnings=True)
         title, message = self._compose(data, task, job, reasons)
-        for target in targets:
-            await self._send(target, title, message)
+        for action in actions:
+            await self._send(action, title, message)
 
     def _compose(
         self,
@@ -291,19 +306,22 @@ class BackupNotifier:
                 lines.append(f"{label}: {task.status}")
         return f"Proxmox {node}: Backup {text}", "\n".join(lines)
 
-    async def _send(self, target: str, title: str, message: str) -> None:
+    async def _send(self, action: dict[str, Any], title: str, message: str) -> None:
+        """Eine in HA ausgewählte Aktion ausführen; Titel und Text setzt die Integration."""
+        if action.get("enabled") is False:
+            return
+        name = str(action.get("action") or action.get("service") or "")
+        if "." not in name:
+            return
+        domain, service = name.split(".", 1)
+        data = dict(action.get("data") or {})
+        if domain == "notify":
+            data["title"] = title
+            data["message"] = message
+        target = action.get("target") or None
         try:
-            if target.startswith(ENTITY_PREFIX):
-                await self.hass.services.async_call(
-                    "notify",
-                    "send_message",
-                    {"entity_id": target[len(ENTITY_PREFIX):], "title": title, "message": message},
-                    blocking=True,
-                )
-            else:
-                service = target.removeprefix(SERVICE_PREFIX)
-                await self.hass.services.async_call(
-                    "notify", service, {"title": title, "message": message}, blocking=True
-                )
+            await self.hass.services.async_call(
+                domain, service, data, blocking=True, target=target
+            )
         except Exception:  # noqa: BLE001 – eine kaputte Benachrichtigung darf nichts stoppen
-            _LOGGER.exception("Benachrichtigung über %s fehlgeschlagen", target)
+            _LOGGER.exception("Benachrichtigung über %s fehlgeschlagen", name)

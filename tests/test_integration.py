@@ -193,7 +193,7 @@ async def test_entities_and_actions(hass: HomeAssistant, aioclient_mock) -> None
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {"enabled": True, "storage": "nas", "weekdays": ["sat"], "time": "03:15:00", "guests": ["100"],
-         "mode": "snapshot", "retention": {"keep_last": 0, "keep_daily": 0, "keep_weekly": 4, "keep_monthly": 6, "keep_yearly": 0}, "notification": {"notify_targets": [], "notify_on": []}},
+         "mode": "snapshot", "retention": {"keep_last": 0, "keep_daily": 0, "keep_weekly": 4, "keep_monthly": 6, "keep_yearly": 0}, "notification": {"notify_actions": [], "notify_on": []}},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()  # Optionen geändert -> Integration lädt neu
@@ -214,7 +214,7 @@ async def test_entities_and_actions(hass: HomeAssistant, aioclient_mock) -> None
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {"enabled": True, "storage": "local", "weekdays": ["sun"], "time": "04:00:00", "guests": ["101"],
-         "mode": "stop", "retention": {"keep_last": 0, "keep_daily": 0, "keep_weekly": 0, "keep_monthly": 0, "keep_yearly": 0}, "notification": {"notify_targets": [], "notify_on": []}},
+         "mode": "stop", "retention": {"keep_last": 0, "keep_daily": 0, "keep_weekly": 0, "keep_monthly": 0, "keep_yearly": 0}, "notification": {"notify_actions": [], "notify_on": []}},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()
@@ -230,7 +230,7 @@ async def test_entities_and_actions(hass: HomeAssistant, aioclient_mock) -> None
         result["flow_id"],
         {"enabled": True, "storage": "local", "weekdays": ["sun"], "time": "04:00:00", "guests": [],
          "mode": "stop",
-         "delete_job": True, "retention": {"keep_last": 0, "keep_daily": 0, "keep_weekly": 0, "keep_monthly": 0, "keep_yearly": 0}, "notification": {"notify_targets": [], "notify_on": []}},
+         "delete_job": True, "retention": {"keep_last": 0, "keep_daily": 0, "keep_weekly": 0, "keep_monthly": 0, "keep_yearly": 0}, "notification": {"notify_actions": [], "notify_on": []}},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert any(c[0] == "DELETE" and str(c[1]).endswith("backup-abc") for c in aioclient_mock.mock_calls)
@@ -256,7 +256,7 @@ async def test_create_job_when_missing(hass: HomeAssistant, aioclient_mock) -> N
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {"enabled": True, "storage": "nas", "weekdays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
-         "time": "02:00:00", "guests": [], "mode": "snapshot", "retention": {"keep_last": 0, "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 3, "keep_yearly": 0}, "notification": {"notify_targets": [], "notify_on": []}},
+         "time": "02:00:00", "guests": [], "mode": "snapshot", "retention": {"keep_last": 0, "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 3, "keep_yearly": 0}, "notification": {"notify_actions": [], "notify_on": []}},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     post = [c for c in aioclient_mock.mock_calls if c[0] == "POST" and str(c[1]).endswith("/cluster/backup")][-1][2]
@@ -380,9 +380,15 @@ async def test_backup_notifications_per_job(hass: HomeAssistant, aioclient_mock)
     ha_line = "INFO: starting new backup job: vzdump --all 1 --storage nas --mode snapshot --compress zstd --node pve"
     abc_line = "INFO: starting new backup job: vzdump 101 --mode stop --storage local --node pve"
 
-    # HA-Job läuft -> nichts; HA-Job erfolgreich -> nichts (Erfolg abgewählt)
+    # HA-Job läuft (Status „running“, kein Ende) -> nichts
     await add("UPID:pve:10", None, ha_line, ended=False)
+    tasks[0]["status"] = "running"
+    install_mocks()
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
     assert calls == []
+    run = [s for s in hass.states.async_all() if s.entity_id.endswith("last_backup_result")][0]
+    assert run.state == "running"
     tasks.pop(0)
     await add("UPID:pve:10", "OK", ha_line)
     assert calls == []
@@ -417,16 +423,27 @@ async def test_backup_notifications_per_job(hass: HomeAssistant, aioclient_mock)
     notif_key = [k for k in result["data_schema"].schema if str(k) == "notification"][0]
     notif = result["data_schema"].schema[notif_key].schema
     defaults = {str(k): k.default() for k in notif.schema if callable(getattr(k, "default", None))}
-    assert defaults["notify_targets"] == ["service:handy"] and defaults["notify_on"] == ["warning", "failed"]
+    assert defaults["notify_actions"] == [{"action": "notify.handy", "data": {}}]  # aus altem Format
+    assert defaults["notify_on"] == ["warning", "failed"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {"enabled": True, "storage": "nas", "weekdays": ["mon", "thu"], "time": "02:30:00", "guests": [],
-         "mode": "snapshot", "retention": {"keep_last": 0, "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 0, "keep_yearly": 0}, "notification": {"notify_targets": ["service:handy", "service:pushover"], "notify_on": ["success", "warning", "failed"]}},
+         "mode": "snapshot", "retention": {"keep_last": 0, "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 0, "keep_yearly": 0}, "notification": {"notify_actions": [{"action": "notify.handy", "data": {"message": ""}}, {"action": "notify.pushover", "data": {"message": "", "data": {"sound": "siren"}}}], "notify_on": ["success", "warning", "failed"]}},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()
     saved = hass.config_entries.async_get_entry(entry.entry_id).options["job_notify"]
-    assert saved["homeassistant"] == {"notify_targets": ["service:handy", "service:pushover"], "notify_on": ["success", "warning", "failed"]}
+    assert saved["homeassistant"]["notify_actions"][1]["action"] == "notify.pushover"
+    assert saved["homeassistant"]["notify_on"] == ["success", "warning", "failed"]
+
+    # gespeicherte Aktion wird ausgeführt: Titel/Text gesetzt, eigene Zusatzdaten bleiben
+    coordinator = entry.runtime_data
+    calls.clear()
+    await add("UPID:pve:20", "OK", ha_line)
+    by = {n: c.data for n, c in calls}
+    print("AKTIONEN", by)
+    assert set(by) == {"handy", "pushover"}
+    assert by["pushover"]["data"] == {"sound": "siren"} and "erfolgreich" in by["pushover"]["title"]
     assert saved["backup-abc"]["notify_targets"] == ["service:pushover"]  # anderer Job unverändert
 
 

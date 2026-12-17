@@ -119,9 +119,9 @@
           },
           "notification": {
             "name": "Benachrichtigung",
-            "description": "Wer nach dem Backup eine Nachricht bekommt und bei welchem Ergebnis. Kein Empfänger gewählt = keine Nachricht.",
+            "description": "Über „Aktion hinzufügen“ einen oder mehrere Benachrichtigungsdienste auswählen, z. B. die Handy-App oder Pushover. Titel und Text der Nachricht füllt die Integration selbst aus, das Feld „Nachricht“ kann leer bleiben. Keine Aktion = keine Nachricht.",
             "data": {
-              "notify_targets": "Empfänger",
+              "notify_actions": "Benachrichtigen über",
               "notify_on": "Benachrichtigen bei"
             }
           }
