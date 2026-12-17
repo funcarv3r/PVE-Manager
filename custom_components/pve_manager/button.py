@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import ProxmoxConfigEntry
-from .entity import ProxmoxEntity
+from .entity import ProxmoxEntity, ProxmoxJobEntity, current_job_ids
 
 
 async def async_setup_entry(
@@ -25,22 +25,24 @@ async def async_setup_entry(
         entities.append(InstallUpdatesButton(coordinator, "install_updates"))
     async_add_entities(entities)
 
-    # je Backup-Job ein eigener „Backup jetzt“-Knopf; neue Jobs kommen automatisch dazu
+    # je Backup-Job ein Knopf am Gerät des Jobs; gelöschte Jobs werden vergessen
     known: set[str] = set()
 
     @callback
-    def _add_job_buttons() -> None:
-        new = [
-            JobBackupNowButton(coordinator, job.id)
-            for job in coordinator.data.jobs_for_node(coordinator.node)
-            if job.id not in known
-        ]
-        known.update(b.job_id for b in new)
+    def _sync() -> None:
+        ids = current_job_ids(coordinator)
+        if ids is None:
+            return
+        known.intersection_update(ids)
+        new = sorted(ids - known)
+        known.update(new)
         if new:
-            async_add_entities(new)
+            async_add_entities(
+                JobBackupNowButton(coordinator, job_id, "job_backup_now") for job_id in new
+            )
 
-    _add_job_buttons()
-    entry.async_on_unload(coordinator.async_add_listener(_add_job_buttons))
+    _sync()
+    entry.async_on_unload(coordinator.async_add_listener(_sync))
 
 
 class InstallUpdatesButton(ProxmoxEntity, ButtonEntity):
@@ -65,28 +67,10 @@ class RefreshUpdatesButton(ProxmoxEntity, ButtonEntity):
         await self.coordinator.async_refresh_updates()
 
 
-class JobBackupNowButton(ProxmoxEntity, ButtonEntity):
-    """„Backup jetzt: <Zeitplan> → <Speicher>“ für einen bestimmten Job."""
+class JobBackupNowButton(ProxmoxJobEntity, ButtonEntity):
+    """Diesen Backup-Job jetzt sofort auf dem PVE starten."""
 
     _attr_icon = "mdi:content-save-move-outline"
-
-    def __init__(self, coordinator, job_id: str) -> None:
-        super().__init__(coordinator, "backup_now_job")
-        self.job_id = job_id
-        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_backup_now_{job_id}"
-        job = next(j for j in coordinator.data.backup_jobs if j.id == job_id)
-        when = job.schedule.describe() if job.schedule else job.schedule_raw
-        self._attr_translation_placeholders = {"job": f"{when} → {job.storage}"}
-
-    @property
-    def available(self) -> bool:
-        return super().available and any(
-            j.id == self.job_id for j in self.coordinator.data.backup_jobs
-        )
-
-    @property
-    def extra_state_attributes(self) -> dict[str, str]:
-        return {"job_id": self.job_id}
 
     async def async_press(self) -> None:
         await self.coordinator.async_backup_now(self.job_id)

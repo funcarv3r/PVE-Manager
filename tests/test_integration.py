@@ -84,12 +84,18 @@ def mock_api(aioclient_mock, jobs):
     aioclient_mock.get(f"{BASE}/cluster/resources", json={"data": GUESTS})
     aioclient_mock.get(f"{BASE}/nodes/{NODE}/tasks", json={"data": TASKS})
     aioclient_mock.get(f"{BASE}/nodes/{NODE}/storage/nas/content", json={"data": FILES})
+    for st in ("local", "usb", "local-lvm"):
+        aioclient_mock.get(f"{BASE}/nodes/{NODE}/storage/{st}/content", json={"data": []})
     aioclient_mock.get(f"{BASE}/nodes/{NODE}/disks/list", json={"data": DISKS})
     aioclient_mock.get(f"{BASE}/nodes/{NODE}/disks/smart", json={"data": SMART_NVME})
     aioclient_mock.get(f"{BASE}/nodes/{NODE}/disks/lvm", json={"data": LVM})
     aioclient_mock.get(f"{BASE}/nodes/{NODE}/disks/zfs", json={"data": []})
     aioclient_mock.get(f"{BASE}/nodes/{NODE}/disks/directory", json={"data": DIRS})
     aioclient_mock.get(f"{BASE}/storage", json={"data": STORAGE_CFG})
+    aioclient_mock.get(
+        f"{BASE}/nodes/{NODE}/tasks/UPID:pve:1/log",
+        json={"data": [{"n": 1, "t": "INFO: starting new backup job: vzdump --all 1 --storage nas --mode snapshot"}]},
+    )
     aioclient_mock.post(f"{BASE}/cluster/backup", json={"data": None})
     aioclient_mock.put(f"{BASE}/cluster/backup/homeassistant", json={"data": None})
     aioclient_mock.post(f"{BASE}/nodes/{NODE}/vzdump", json={"data": "UPID:pve:2"})
@@ -137,8 +143,21 @@ async def test_entities_and_actions(hass: HomeAssistant, aioclient_mock) -> None
     assert kern.state == "1"
     reboot = [s for e, s in states.items() if e.endswith("reboot_required")][0]
     assert reboot.state == "on"
-    sched = [s for e, s in states.items() if e.endswith("backup_schedule")][0]
+    from homeassistant.helpers import entity_registry as er
+    ent_reg = er.async_get(hass)
+    def job_entity(job_id, key):
+        return ent_reg.async_get_entity_id(
+            {"sensor": "sensor", "switch": "switch", "button": "button"}[key.split(":")[0]],
+            "pve_manager", f"{entry.entry_id}_job_{job_id}_{key.split(':')[1]}",
+        )
+    sched = states[job_entity("homeassistant", "sensor:job_schedule")]
     assert sched.state == "Mo, Do 02:30"
+    assert states[job_entity("homeassistant", "sensor:job_last_result")].state == "success"  # UPID:pve:1
+    assert states[job_entity("homeassistant", "sensor:job_backup_count")].state == "1"
+    size = states[job_entity("homeassistant", "sensor:job_backup_size")]
+    print("GROESSE", size.state, size.attributes)
+    assert float(size.state) == 5.0
+    assert states[job_entity("backup-abc", "sensor:job_last_result")].state == "unknown"  # noch nie gelaufen
     assert [v for k, v in states.items() if k.endswith("storage_nas_usage")][0].state == "25.0"
     assert not any("install_updates" in e for e in states)  # ohne SSH kein Install-Knopf
 
@@ -149,6 +168,7 @@ async def test_entities_and_actions(hass: HomeAssistant, aioclient_mock) -> None
     print("GERAETE", names)
     assert "1. Node: pve" in names and "2. VM 100 homeassistant" in names and "2. CT 200 pihole" in names
     assert "3. Storage nas" in names and "4. Disk Intenso USB" in names
+    assert "5. Backup Mo, Do 02:30 → nas" in names and "5. Backup So 01:00 → local" in names
     assert not any("andere-node" in n or "vorlage" in n for n in names)
 
     st = {s.entity_id: s for s in hass.states.async_all()}
@@ -172,13 +192,13 @@ async def test_entities_and_actions(hass: HomeAssistant, aioclient_mock) -> None
     assert find("intenso_usb_power_on").state == "1234"
 
     # Backup jetzt
-    btn = [e for e in states if e.startswith("button.") and "backup_now" in e][0]
+    btn = job_entity("homeassistant", "button:job_backup_now")
     await hass.services.async_call("button", "press", {"entity_id": btn}, blocking=True)
     calls = [c for c in aioclient_mock.mock_calls if str(c[1]).endswith("/vzdump")]
     assert calls and calls[-1][2]["all"] == 1 and calls[-1][2]["storage"] == "nas"
 
     # Schalter aus
-    sw = [e for e in states if e.startswith("switch.")][0]
+    sw = job_entity("homeassistant", "switch:job_enabled")
     await hass.services.async_call("switch", "turn_off", {"entity_id": sw}, blocking=True)
     put = [c for c in aioclient_mock.mock_calls if c[0] == "PUT"]
     assert put[-1][2]["enabled"] == 0
@@ -235,6 +255,17 @@ async def test_entities_and_actions(hass: HomeAssistant, aioclient_mock) -> None
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert any(c[0] == "DELETE" and str(c[1]).endswith("backup-abc") for c in aioclient_mock.mock_calls)
     await hass.async_block_till_done()
+
+    # Job ist in Proxmox weg -> Gerät und Entitäten werden entfernt
+    aioclient_mock.clear_requests()
+    mock_api(aioclient_mock, [JOBS_WITH_HA[0]])
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    names = sorted(d.name for d in dr.async_get(hass).devices.values())
+    print("GERAETE nach Löschen", [n for n in names if n.startswith("5.")])
+    assert not any(n.startswith("5. Backup So 01:00") for n in names)
+    assert job_entity("backup-abc", "sensor:job_schedule") is None
+    assert job_entity("homeassistant", "sensor:job_schedule") is not None
 
     # Neustart
     rb = [e for e in states if e.endswith("reboot_host")][0]
@@ -387,7 +418,7 @@ async def test_backup_notifications_per_job(hass: HomeAssistant, aioclient_mock)
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert calls == []
-    run = [s for s in hass.states.async_all() if s.entity_id.endswith("last_backup_result")][0]
+    run = [s for s in hass.states.async_all() if s.entity_id.startswith("sensor.5_backup_mo_do") and s.entity_id.endswith("last_result")][0]
     assert run.state == "running"
     tasks.pop(0)
     await add("UPID:pve:10", "OK", ha_line)
@@ -461,16 +492,15 @@ async def test_backup_now_without_ha_job(hass: HomeAssistant, aioclient_mock) ->
     await hass.async_block_till_done()
     st = {s.entity_id: s for s in hass.states.async_all()}
 
-    assert not any(e.endswith("start_backup_now") for e in st)  # kein allgemeiner Knopf mehr
-    main = [e for e in st if e.startswith("button.") and "backup_now" in e][0]
+    assert not any(e.startswith("button.1_node") and "backup" in e for e in st)  # kein allgemeiner Knopf
+    main = [e for e in st if e.startswith("button.5_backup") and e.endswith("backup_now")][0]
     await hass.services.async_call("button", "press", {"entity_id": main}, blocking=True)
     vz = [c for c in aioclient_mock.mock_calls if str(c[1]).endswith("/vzdump")]
     assert vz and vz[-1][2]["storage"] == "nas" and vz[-1][2]["all"] == 1
-    sched = [s for e, s in st.items() if e.endswith("backup_schedule")][0]
+    sched = [s for e, s in st.items() if e.startswith("sensor.5_backup") and e.endswith("schedule")][0]
     assert sched.state == "täglich 02:00"
-
-    per_job = [e for e in st if "backup_now_" in e and e.startswith("button.")]
-    print("KNOEPFE", per_job, [st[e].attributes.get("friendly_name") for e in per_job])
+    per_job = [e for e in st if e.startswith("button.5_backup")]
+    print("KNOEPFE", per_job)
     assert len(per_job) == 1
 
 
@@ -490,10 +520,16 @@ async def test_backup_now_two_foreign_jobs(hass: HomeAssistant, aioclient_mock) 
     await hass.async_block_till_done()
     st = {s.entity_id: s for s in hass.states.async_all()}
 
-    assert not any(e.endswith("start_backup_now") for e in st)
+    assert not any(e.startswith("button.1_node") and "backup" in e for e in st)
 
-    per_job = {st[e].attributes["job_id"]: e for e in st if e.startswith("button.") and "job_id" in st[e].attributes}
-    print("KNOEPFE", {k: st[v].attributes["friendly_name"] for k, v in per_job.items()})
+    from homeassistant.helpers import entity_registry as er
+    ent_reg = er.async_get(hass)
+    per_job = {}
+    for jid in ("backup-aaa", "backup-bbb", "backup-ccc"):
+        eid = ent_reg.async_get_entity_id("button", "pve_manager", f"{entry.entry_id}_job_{jid}_job_backup_now")
+        if eid:
+            per_job[jid] = eid
+    print("KNOEPFE", per_job)
     assert set(per_job) == {"backup-aaa", "backup-bbb"}  # Job eines anderen Nodes nicht
     await hass.services.async_call("button", "press", {"entity_id": per_job["backup-bbb"]}, blocking=True)
     vz = [c for c in aioclient_mock.mock_calls if str(c[1]).endswith("/vzdump")][-1][2]

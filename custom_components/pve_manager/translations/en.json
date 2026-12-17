@@ -205,17 +205,20 @@
           "unknown": "Unknown"
         }
       },
-      "backup_schedule": {
-        "name": "Backup schedule"
+      "backup_jobs": {
+        "name": "Backup jobs"
       },
-      "backup_next_run": {
+      "job_schedule": {
+        "name": "Schedule"
+      },
+      "job_next_run": {
         "name": "Next backup"
       },
-      "backup_last_run": {
+      "job_last_run": {
         "name": "Last backup"
       },
-      "backup_last_result": {
-        "name": "Last backup result",
+      "job_last_result": {
+        "name": "Last result",
         "state": {
           "success": "Successful",
           "warning": "With warnings",
@@ -223,11 +226,11 @@
           "running": "Running"
         }
       },
-      "backup_count": {
-        "name": "Backups on storage"
+      "job_backup_count": {
+        "name": "Number of backups"
       },
-      "backup_jobs": {
-        "name": "Backup jobs"
+      "job_backup_size": {
+        "name": "Used by backups"
       },
       "storage_used": {
         "name": "Used"
@@ -321,13 +324,13 @@
       "refresh_updates": {
         "name": "Refresh package lists"
       },
-      "backup_now_job": {
-        "name": "Backup now: {job}"
+      "job_backup_now": {
+        "name": "Start backup now"
       }
     },
     "switch": {
-      "backup_enabled": {
-        "name": "Backup enabled"
+      "job_enabled": {
+        "name": "Enabled"
       }
     }
   }

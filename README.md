@@ -25,6 +25,7 @@ gestartet, wenn du den jeweiligen Knopf drückst.
 | `2. VM <ID> <name>` / `2. CT <ID> <name>` | Status, CPU-Auslastung, RAM, Disk-Größe (bei CTs auch Belegung), Startzeit |
 | `3. Storage <name>` | Belegt, Frei, Gesamt, Belegung in %, SMART-Status, Temperatur, Verschleiß |
 | `4. Disk <modell>` | Datenträger, die keinem Storage zugeordnet sind (z. B. USB-Platte), mit SMART |
+| `5. Backup <zeitplan> → <speicher>` | je Backup-Job: Zeitplan, nächstes/letztes Backup, letztes Ergebnis, Anzahl Backups, belegter Platz, Schalter „Aktiv“, Knopf „Backup jetzt starten“ |
 
 Der Eintrag selbst heißt `PVE Manager: <node>`. Die Nummern sorgen dafür, dass Home
 Assistant die Geräte in dieser Reihenfolge anzeigt.
@@ -47,8 +48,8 @@ gibt es bei VMs nur die Disk-Größe.
 - Die Integration legt dafür in Proxmox einen normalen Backup-Job mit der ID
   `homeassistant` an. Du siehst ihn auch unter *Rechenzentrum → Backup*, und er läuft
   auch, wenn Home Assistant aus ist.
-- Sensoren: Zeitplan, nächstes Backup, letztes Backup, Ergebnis, Anzahl Backups auf dem Speicher
-- Schalter „Backup aktiv“, Knopf „Backup jetzt starten“
+- Jeder Backup-Job ist ein eigenes Gerät mit Sensoren, Schalter und Knopf. Wird ein Job
+  gelöscht, verschwindet sein Gerät samt Entitäten automatisch.
 - Alle Backup-Jobs stehen zusätzlich im Sensor „Backup-Jobs“.
 - Benachrichtigungen je Backup-Job: Im Formular des Jobs Empfänger auswählen (alle
   Notify-Dienste und Notify-Entitäten, z. B. Companion App, Pushover, Telegram) und

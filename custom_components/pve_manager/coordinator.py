@@ -22,7 +22,7 @@ from .api import (
     ProxmoxError,
     ProxmoxPermissionError,
 )
-from .backup_notify import BackupNotifier
+from .backup_notify import BackupNotifier, match_job, parse_vzdump_line
 from .backup import BackupJob, BackupSchedule, format_retention
 from .disks import DiskInfo, apply_smart, map_storages, parse_disk_list
 from .const import (
@@ -189,6 +189,9 @@ class ProxmoxData:
     managed_job: BackupJob | None = None
     last_backup: TaskInfo | None = None
     recent_backups: list[TaskInfo] = field(default_factory=list)
+    task_jobs: dict[str, str | None] = field(default_factory=dict)
+    storage_backup_files: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    jobs_loaded: bool = False
     backup_files: list[dict[str, Any]] = field(default_factory=list)
     # nur mit SSH
     upgrade_running: bool | None = None
@@ -214,6 +217,20 @@ class ProxmoxData:
     @property
     def backup_running(self) -> bool:
         return bool(self.last_backup and self.last_backup.running)
+
+    def job(self, job_id: str) -> BackupJob | None:
+        return next((j for j in self.backup_jobs if j.id == job_id), None)
+
+    def job_last_task(self, job_id: str) -> TaskInfo | None:
+        return next(
+            (t for t in self.recent_backups if self.task_jobs.get(t.upid) == job_id), None
+        )
+
+    def job_files(self, job: BackupJob) -> list[dict[str, Any]]:
+        """Backup-Dateien dieses Jobs (gleicher Speicher, gesicherte Gäste)."""
+        files = self.storage_backup_files.get(job.storage or "", [])
+        guests = set(job.vmids) if not job.all_guests else set(self.guest_info)
+        return [f for f in files if f.get("vmid") is not None and int(f["vmid"]) in guests]
 
     def jobs_for_node(self, node: str) -> list[BackupJob]:
         """Backup-Jobs, die auf diesem Node laufen (ohne Node-Angabe = alle Nodes)."""
@@ -276,6 +293,7 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
         self.ssh = ssh
         self._warned: set[str] = set()
         self.notifier: BackupNotifier | None = None
+        self._task_info: dict[str, dict[str, Any]] = {}
         self._disk_cache: tuple[dict[str, DiskInfo], dict[str, list[str]]] | None = None
         self._disk_fetched: datetime | None = None
 
@@ -310,7 +328,7 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
                 self._optional("apt/update", self.api.get(f"{n}/apt/update"), []),
                 self._optional("apt/versions", self.api.get(f"{n}/apt/versions"), []),
                 self._optional("storage", self.api.get(f"{n}/storage"), []),
-                self._optional("cluster/backup", self.api.get("/cluster/backup"), []),
+                self._optional("cluster/backup", self.api.get("/cluster/backup"), None),
                 self._optional(
                     "cluster/resources",
                     self.api.get("/cluster/resources", type="vm"),
@@ -395,6 +413,7 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
 
         await self._async_update_disks(data)
 
+        data.jobs_loaded = jobs is not None
         data.backup_jobs = [BackupJob.from_api(j) for j in jobs or []]
         data.managed_job = next(
             (
@@ -422,16 +441,29 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
         ]
         data.last_backup = data.recent_backups[0] if data.recent_backups else None
 
-        job = data.managed_job
-        if job and job.storage and job.storage in data.storages:
-            files = await self._optional(
-                "storage content",
-                self.api.get(f"{n}/storage/{job.storage}/content", content="backup"),
-                [],
+        # Backup-Dateien auf allen Speichern, die von Jobs genutzt werden
+        job_storages = sorted(
+            {j.storage for j in data.backup_jobs if j.storage and j.storage in data.storages}
+        )
+        contents = await asyncio.gather(
+            *(
+                self._optional(
+                    "storage content",
+                    self.api.get(f"{n}/storage/{st}/content", content="backup"),
+                    [],
+                )
+                for st in job_storages
             )
-            data.backup_files = sorted(
+        )
+        for st, files in zip(job_storages, contents):
+            data.storage_backup_files[st] = sorted(
                 files or [], key=lambda f: f.get("ctime", 0), reverse=True
             )
+        job = data.managed_job
+        if job and job.storage:
+            data.backup_files = data.storage_backup_files.get(job.storage, [])
+
+        await self._async_map_tasks_to_jobs(data)
 
         if self.ssh is not None:
             await self._async_update_ssh(data)
@@ -444,6 +476,21 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
             timedelta(seconds=FAST_SCAN_INTERVAL) if busy else self._normal_interval
         )
         return data
+
+    async def _async_map_tasks_to_jobs(self, data: ProxmoxData) -> None:
+        """Jedem Backup-Task seinen Job zuordnen (über die erste Protokollzeile)."""
+        for task in data.recent_backups:
+            if task.upid not in self._task_info:
+                lines = await self.async_task_log_head(task.upid, lines=30)
+                info = parse_vzdump_line(lines)
+                if info is None:
+                    continue  # Protokoll noch leer – beim nächsten Mal erneut
+                self._task_info[task.upid] = info
+            job = match_job(self._task_info[task.upid], data)
+            data.task_jobs[task.upid] = job.id if job else None
+        # Cache klein halten
+        keep = {t.upid for t in data.recent_backups}
+        self._task_info = {k: v for k, v in self._task_info.items() if k in keep}
 
     async def _async_update_disks(self, data: ProxmoxData) -> None:
         """Datenträger + SMART, nur alle DISK_SCAN_INTERVAL (smartctl weckt Platten)."""
@@ -613,8 +660,10 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
         )
         await self.async_request_refresh()
 
-    async def async_set_backup_enabled(self, enabled: bool) -> None:
-        job = self.data.managed_job if self.data else None
+    async def async_set_backup_enabled(self, enabled: bool, job_id: str | None = None) -> None:
+        if self.data is None:
+            raise HomeAssistantError("Kein Status vom Proxmox-Host vorhanden")
+        job = self.data.job(job_id) if job_id else self.data.managed_job
         if job is None:
             raise HomeAssistantError("Noch kein Backup eingerichtet")
         await self._call(self.api.put(f"/cluster/backup/{job.id}", enabled=enabled))

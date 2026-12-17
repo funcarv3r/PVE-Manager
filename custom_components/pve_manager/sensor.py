@@ -33,7 +33,9 @@ from .entity import (
     ProxmoxDiskEntity,
     ProxmoxEntity,
     ProxmoxGuestEntity,
+    ProxmoxJobEntity,
     ProxmoxStorageEntity,
+    current_job_ids,
 )
 
 MAX_LISTED = 100
@@ -49,11 +51,6 @@ async def async_setup_entry(
         UpdatesSensor(coordinator, "updates_available"),
         KernelUpdatesSensor(coordinator, "kernel_updates"),
         RunningKernelSensor(coordinator, "running_kernel"),
-        BackupScheduleSensor(coordinator, "backup_schedule"),
-        BackupNextRunSensor(coordinator, "backup_next_run"),
-        BackupLastRunSensor(coordinator, "backup_last_run"),
-        BackupLastResultSensor(coordinator, "backup_last_result"),
-        BackupCountSensor(coordinator, "backup_count"),
         BackupJobsSensor(coordinator, "backup_jobs"),
     ]
     if coordinator.ssh_enabled:
@@ -64,6 +61,7 @@ async def async_setup_entry(
     known_storages: set[str] = set()
     known_guests: set[int] = set()
     known_disks: set[str] = set()
+    known_jobs: set[str] = set()
 
     @callback
     def _add_dynamic() -> None:
@@ -99,6 +97,15 @@ async def async_setup_entry(
                 continue
             known_disks.add(ident)
             new.extend(DiskSensor(coordinator, disk.devpath, d) for d in DISK_SENSORS)
+
+        job_ids = current_job_ids(coordinator)
+        if job_ids is not None:
+            known_jobs.intersection_update(job_ids)  # gelöschte Jobs vergessen
+            for job_id in sorted(job_ids - known_jobs):
+                known_jobs.add(job_id)
+                new.extend(
+                    cls(coordinator, job_id, key) for key, cls in JOB_SENSORS
+                )
 
         if new:
             async_add_entities(new)
@@ -179,128 +186,6 @@ class LastUpgradeSensor(ProxmoxEntity, SensorEntity):
 # --------------------------------------------------------------------------- #
 # Backup
 # --------------------------------------------------------------------------- #
-
-
-class BackupScheduleSensor(ProxmoxEntity, SensorEntity):
-    """Zeigt die Einstellungen des von HA verwalteten Backup-Jobs."""
-
-    _attr_icon = "mdi:calendar-clock"
-
-    @property
-    def native_value(self) -> str | None:
-        job = self.coordinator.data.managed_job
-        if job is None:
-            return None
-        if job.schedule:
-            return job.schedule.describe()
-        return job.schedule_raw
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        data = self.coordinator.data
-        job = data.managed_job
-        if job is None:
-            return {"eingerichtet": False}
-        return {
-            "eingerichtet": True,
-            "aktiv": job.enabled,
-            "speicher": job.storage,
-            "wochentage": [WEEKDAY_SHORT_DE[d] for d in job.schedule.weekdays]
-            if job.schedule
-            else [],
-            "uhrzeit": job.schedule.at.strftime("%H:%M") if job.schedule else None,
-            "zeitplan_pve": job.schedule_raw,
-            "aufbewahrung": describe_retention(job.retention),
-            "gaeste": job.guests_text(data.guests),
-            "modus": job.mode,
-            "job_id": job.id,
-        }
-
-
-class BackupNextRunSensor(ProxmoxEntity, SensorEntity):
-    _attr_device_class = SensorDeviceClass.TIMESTAMP
-    _attr_icon = "mdi:calendar-arrow-right"
-
-    @property
-    def native_value(self) -> datetime | None:
-        job = self.coordinator.data.managed_job
-        if job is None or not job.enabled:
-            return None
-        if job.next_run:
-            return dt_util.utc_from_timestamp(int(job.next_run))
-        if job.schedule:
-            return job.schedule.next_run(dt_util.now())
-        return None
-
-
-class BackupLastRunSensor(ProxmoxEntity, SensorEntity):
-    _attr_device_class = SensorDeviceClass.TIMESTAMP
-    _attr_icon = "mdi:backup-restore"
-
-    @property
-    def native_value(self) -> datetime | None:
-        task = self.coordinator.data.last_backup
-        if task is None:
-            return None
-        return task.end or task.start
-
-
-class BackupLastResultSensor(ProxmoxEntity, SensorEntity):
-    _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["success", "warning", "failed", "running"]
-    _attr_icon = "mdi:clipboard-check-outline"
-
-    @property
-    def native_value(self) -> str | None:
-        task = self.coordinator.data.last_backup
-        return task.result if task else None
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        task = self.coordinator.data.last_backup
-        if task is None:
-            return {}
-        return {
-            "status": task.status,
-            "start": task.start.isoformat() if task.start else None,
-            "ende": task.end.isoformat() if task.end else None,
-            "upid": task.upid,
-        }
-
-
-class BackupCountSensor(ProxmoxEntity, SensorEntity):
-    """Anzahl Backups auf dem Backup-Speicher des HA-Jobs."""
-
-    _attr_icon = "mdi:archive"
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_native_unit_of_measurement = "Backups"
-
-    @property
-    def native_value(self) -> int | None:
-        if self.coordinator.data.managed_job is None:
-            return None
-        return len(self.coordinator.data.backup_files)
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        data = self.coordinator.data
-        files = data.backup_files
-        total = sum(int(f.get("size") or 0) for f in files)
-        newest: dict[str, str] = {}
-        for f in files:  # neueste zuerst
-            vmid = f.get("vmid")
-            if vmid is None:
-                continue
-            label = f"{vmid} {data.guests.get(int(vmid), '')}".strip()
-            if label not in newest and f.get("ctime"):
-                newest[label] = dt_util.as_local(
-                    dt_util.utc_from_timestamp(int(f["ctime"]))
-                ).strftime("%d.%m.%Y %H:%M")
-        return {
-            "speicher": data.managed_job.storage if data.managed_job else None,
-            "gesamtgroesse_gib": round(total / 1024**3, 2),
-            "neuestes_backup_je_gast": newest,
-        }
 
 
 class BackupJobsSensor(ProxmoxEntity, SensorEntity):
@@ -667,3 +552,154 @@ class DiskSensor(ProxmoxDiskEntity, SensorEntity):
         if self.entity_description.key != "disk_smart" or self.disk is None:
             return None
         return self.disk.as_dict()
+
+
+# --------------------------------------------------------------------------- #
+# Backup-Jobs (ein Gerät je Job)
+# --------------------------------------------------------------------------- #
+
+
+class JobScheduleSensor(ProxmoxJobEntity, SensorEntity):
+    _attr_icon = "mdi:calendar-clock"
+
+    @property
+    def native_value(self) -> str | None:
+        job = self.job
+        if job is None:
+            return None
+        return job.schedule.describe() if job.schedule else job.schedule_raw
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        job = self.job
+        if job is None:
+            return {}
+        data = self.coordinator.data
+        return {
+            "job_id": job.id,
+            "aktiv": job.enabled,
+            "speicher": job.storage,
+            "zeitplan_pve": job.schedule_raw,
+            "gaeste": job.guests_text(data.guests),
+            "modus": job.mode,
+            "aufbewahrung": describe_retention(job.retention)
+            if job.retention
+            else "Einstellung des Speichers",
+        }
+
+
+class JobNextRunSensor(ProxmoxJobEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:calendar-arrow-right"
+
+    @property
+    def native_value(self) -> datetime | None:
+        job = self.job
+        if job is None or not job.enabled:
+            return None
+        if job.next_run:
+            return dt_util.utc_from_timestamp(int(job.next_run))
+        if job.schedule:
+            return job.schedule.next_run(dt_util.now())
+        return None
+
+
+class JobLastRunSensor(ProxmoxJobEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:backup-restore"
+
+    @property
+    def native_value(self) -> datetime | None:
+        task = self.coordinator.data.job_last_task(self.job_id)
+        return (task.end or task.start) if task else None
+
+
+class JobLastResultSensor(ProxmoxJobEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["success", "warning", "failed", "running"]
+    _attr_icon = "mdi:clipboard-check-outline"
+
+    @property
+    def native_value(self) -> str | None:
+        task = self.coordinator.data.job_last_task(self.job_id)
+        return task.result if task else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        task = self.coordinator.data.job_last_task(self.job_id)
+        if task is None:
+            return {}
+        return {
+            "status": task.status,
+            "start": task.start.isoformat() if task.start else None,
+            "ende": task.end.isoformat() if task.end else None,
+            "upid": task.upid,
+        }
+
+
+class JobBackupCountSensor(ProxmoxJobEntity, SensorEntity):
+    """Anzahl der Backups dieses Jobs auf seinem Speicher."""
+
+    _attr_icon = "mdi:archive"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "Backups"
+
+    @property
+    def native_value(self) -> int | None:
+        job = self.job
+        return len(self.coordinator.data.job_files(job)) if job else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        job = self.job
+        if job is None:
+            return {}
+        data = self.coordinator.data
+        newest: dict[str, str] = {}
+        for f in data.job_files(job):  # neueste zuerst
+            label = f"{f['vmid']} {data.guests.get(int(f['vmid']), '')}".strip()
+            if label not in newest and f.get("ctime"):
+                newest[label] = dt_util.as_local(
+                    dt_util.utc_from_timestamp(int(f["ctime"]))
+                ).strftime("%d.%m.%Y %H:%M")
+        return {"speicher": job.storage, "neuestes_backup_je_gast": newest}
+
+
+class JobBackupSizeSensor(ProxmoxJobEntity, SensorEntity):
+    """Platz, den die Backups dieses Jobs auf dem Speicher belegen."""
+
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
+    _attr_suggested_unit_of_measurement = UnitOfInformation.GIBIBYTES
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:database"
+
+    @property
+    def native_value(self) -> int | None:
+        job = self.job
+        if job is None:
+            return None
+        return sum(int(f.get("size") or 0) for f in self.coordinator.data.job_files(job))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        job = self.job
+        info = self.coordinator.data.storages.get(job.storage or "") if job else None
+        if info is None:
+            return {}
+        return {
+            "speicher": info.name,
+            "speicher_frei_gib": round(info.avail / 1024**3, 1) if info.avail is not None else None,
+            "speicher_belegung_prozent": info.usage_percent,
+        }
+
+
+JOB_SENSORS = (
+    ("job_schedule", JobScheduleSensor),
+    ("job_next_run", JobNextRunSensor),
+    ("job_last_run", JobLastRunSensor),
+    ("job_last_result", JobLastResultSensor),
+    ("job_backup_count", JobBackupCountSensor),
+    ("job_backup_size", JobBackupSizeSensor),
+)

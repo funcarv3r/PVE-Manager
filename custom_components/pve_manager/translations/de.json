@@ -205,17 +205,20 @@
           "unknown": "Unbekannt"
         }
       },
-      "backup_schedule": {
-        "name": "Backup-Zeitplan"
+      "backup_jobs": {
+        "name": "Backup-Jobs"
       },
-      "backup_next_run": {
+      "job_schedule": {
+        "name": "Zeitplan"
+      },
+      "job_next_run": {
         "name": "Nächstes Backup"
       },
-      "backup_last_run": {
+      "job_last_run": {
         "name": "Letztes Backup"
       },
-      "backup_last_result": {
-        "name": "Letztes Backup Ergebnis",
+      "job_last_result": {
+        "name": "Letztes Ergebnis",
         "state": {
           "success": "Erfolgreich",
           "warning": "Mit Warnungen",
@@ -223,11 +226,11 @@
           "running": "Läuft"
         }
       },
-      "backup_count": {
-        "name": "Backups auf Speicher"
+      "job_backup_count": {
+        "name": "Anzahl Backups"
       },
-      "backup_jobs": {
-        "name": "Backup-Jobs"
+      "job_backup_size": {
+        "name": "Belegt durch Backups"
       },
       "storage_used": {
         "name": "Belegt"
@@ -321,13 +324,13 @@
       "refresh_updates": {
         "name": "Paketlisten aktualisieren"
       },
-      "backup_now_job": {
-        "name": "Backup jetzt: {job}"
+      "job_backup_now": {
+        "name": "Backup jetzt starten"
       }
     },
     "switch": {
-      "backup_enabled": {
-        "name": "Backup aktiv"
+      "job_enabled": {
+        "name": "Aktiv"
       }
     }
   }

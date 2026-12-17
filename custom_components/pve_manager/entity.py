@@ -5,6 +5,7 @@ Geräte je Config-Entry:
 - 2. VM <id> <name> / 2. CT … (CPU, RAM, Disk)
 - 3. Storage <name>           (Belegung, SMART)
 - 4. Disk <modell>            (Datenträger, die keinem Storage zugeordnet sind)
+- 5. Backup <zeitplan> → <speicher> (je Backup-Job)
 Die Nummern sorgen für die Reihenfolge in der Geräteliste.
 """
 
@@ -14,6 +15,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .backup import BackupJob
 from .coordinator import GuestInfo, ProxmoxCoordinator, StorageInfo
 from .disks import DiskInfo
 
@@ -140,3 +142,51 @@ class ProxmoxDiskEntity(CoordinatorEntity[ProxmoxCoordinator]):
     @property
     def available(self) -> bool:
         return super().available and self.disk is not None
+
+
+def job_device_ident(coordinator: ProxmoxCoordinator, job_id: str) -> str:
+    return f"{coordinator.config_entry.entry_id}_job_{job_id}"
+
+
+def job_label(job: BackupJob) -> str:
+    when = job.schedule.describe() if job.schedule else job.schedule_raw
+    return f"{when} → {job.storage}"
+
+
+class ProxmoxJobEntity(CoordinatorEntity[ProxmoxCoordinator]):
+    """Entität am Gerät „5. Backup …“ – ein Gerät je Backup-Job."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: ProxmoxCoordinator, job_id: str, key: str) -> None:
+        super().__init__(coordinator)
+        self.job_id = job_id
+        entry_id = coordinator.config_entry.entry_id
+        self._attr_translation_key = key
+        self._attr_unique_id = f"{entry_id}_job_{job_id}_{key}"
+        job = coordinator.data.job(job_id)
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, job_device_ident(coordinator, job_id))},
+            name=f"5. Backup {job_label(job)}" if job else f"5. Backup {job_id}",
+            manufacturer=MANUFACTURER,
+            model="Backup-Job",
+            serial_number=job_id,
+            via_device=node_device_id(coordinator),
+            configuration_url=f"{coordinator.api.web_url}/#v1:0:=dc:4:::::::",
+        )
+
+    @property
+    def job(self) -> BackupJob | None:
+        return self.coordinator.data.job(self.job_id)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.job is not None
+
+
+def current_job_ids(coordinator: ProxmoxCoordinator) -> set[str] | None:
+    """IDs der Jobs dieses Nodes; None, wenn die Jobliste gerade nicht lesbar war."""
+    data = coordinator.data
+    if data is None or not data.jobs_loaded:
+        return None
+    return {j.id for j in data.jobs_for_node(coordinator.node)}

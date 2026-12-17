@@ -255,7 +255,8 @@ class BackupNotifier:
 
     async def _notify_task(self, data: ProxmoxData, task: TaskInfo) -> None:
         lines = await self.coordinator.async_task_log_head(task.upid)
-        job = match_job(parse_vzdump_line(lines), data)
+        job_id = data.task_jobs.get(task.upid)
+        job = data.job(job_id) if job_id else match_job(parse_vzdump_line(lines), data)
         settings = job_settings(dict(self.coordinator.config_entry.options), job.id if job else None)
         actions = settings[CONF_NOTIFY_ACTIONS] or []
         if not actions or task.result not in settings[CONF_NOTIFY_ON]:
