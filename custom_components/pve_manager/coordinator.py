@@ -213,6 +213,10 @@ class ProxmoxData:
     def backup_running(self) -> bool:
         return bool(self.last_backup and self.last_backup.running)
 
+    def jobs_for_node(self, node: str) -> list[BackupJob]:
+        """Backup-Jobs, die auf diesem Node laufen (ohne Node-Angabe = alle Nodes)."""
+        return [j for j in self.backup_jobs if j.raw.get("node") in (None, "", node)]
+
     def disks_of_storage(self, name: str) -> list[DiskInfo]:
         return [self.disks[d] for d in self.storage_disks.get(name, []) if d in self.disks]
 
@@ -399,6 +403,11 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
             ),
             None,
         )
+        if data.managed_job is None:
+            # Kein von HA angelegter Job: gibt es genau einen für diesen Node, gilt der
+            own = data.jobs_for_node(self.node)
+            if len(own) == 1:
+                data.managed_job = own[0]
 
         data.recent_backups = [
             TaskInfo(
@@ -575,13 +584,27 @@ class ProxmoxCoordinator(DataUpdateCoordinator[ProxmoxData]):
             params["vmid"] = ",".join(str(v) for v in job.vmids)
         return params
 
-    async def async_backup_now(self) -> None:
-        job = self.data.managed_job if self.data else None
-        if job is None:
-            raise HomeAssistantError(
-                "Noch kein Backup eingerichtet (Integration → Konfigurieren → Backup)"
-            )
-        if self.data.backup_running:
+    async def async_backup_now(self, job_id: str | None = None) -> None:
+        """Backup sofort starten – für einen bestimmten Job oder den Haupt-Job."""
+        data = self.data
+        if data is None:
+            raise HomeAssistantError("Kein Status vom Proxmox-Host vorhanden")
+        if job_id is not None:
+            job = next((j for j in data.backup_jobs if j.id == job_id), None)
+            if job is None:
+                raise HomeAssistantError(f"Backup-Job {job_id} gibt es nicht mehr")
+        else:
+            job = data.managed_job
+            if job is None:
+                if not data.jobs_for_node(self.node):
+                    raise HomeAssistantError(
+                        "Kein Backup-Job vorhanden (Integration → Konfigurieren → Backup-Jobs bearbeiten)"
+                    )
+                raise HomeAssistantError(
+                    "Es gibt mehrere Backup-Jobs – bitte den Knopf „Backup jetzt: …“ "
+                    "des gewünschten Jobs verwenden"
+                )
+        if data.backup_running:
             raise HomeAssistantError("Es läuft bereits ein Backup")
         await self._call(
             self.api.post(f"/nodes/{self.node}/vzdump", **self._job_params(job))

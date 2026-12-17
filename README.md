@@ -152,3 +152,11 @@ mode: single
 ```
 
 Die Entity-IDs hängen vom Node-Namen ab, bitte unter *Geräte & Dienste* nachsehen.
+
+## Neue Version veröffentlichen
+
+1. In `custom_components/pve_manager/manifest.json` die `"version"` erhöhen.
+2. Die geänderten Dateien hochladen.
+
+GitHub legt das Release `v<Version>` danach selbst an (`.github/workflows/release.yml`),
+und HACS bietet das Update an. Bleibt die Version gleich, entsteht kein neues Release.

@@ -304,6 +304,9 @@
       },
       "backup_now": {
         "name": "Backup jetzt starten"
+      },
+      "backup_now_job": {
+        "name": "Backup jetzt: {job}"
       }
     },
     "switch": {
